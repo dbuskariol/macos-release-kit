@@ -1,0 +1,214 @@
+name: Reusable macOS Release
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Display / bundle name of the app (e.g. Reccy)
+        required: true
+        type: string
+      scheme:
+        description: Xcode scheme name
+        required: true
+        type: string
+      bundle-id:
+        description: Expected CFBundleIdentifier
+        required: true
+        type: string
+      xcodeproj:
+        description: Optional path to .xcodeproj (auto-detected if omitted)
+        required: false
+        type: string
+        default: ""
+      architectures:
+        description: Space-separated architectures for universal build
+        required: false
+        type: string
+        default: "arm64 x86_64"
+      enable-sparkle:
+        description: Generate and sign Sparkle 2 appcast.xml
+        required: false
+        type: boolean
+        default: true
+      release-notes-file:
+        description: Path to release notes markdown file (optional)
+        required: false
+        type: string
+        default: "Documentation/RELEASE_NOTES.md"
+      draft:
+        description: Create the GitHub Release as a draft
+        required: false
+        type: boolean
+        default: false
+      runner:
+        description: GitHub Actions macOS runner label
+        required: false
+        type: string
+        default: "macos-26"
+      environment:
+        description: GitHub Actions deployment environment holding signing secrets
+        required: false
+        type: string
+        default: "release"
+      kit-ref:
+        description: Ref of dbuskariol/macos-release-kit to check out
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      DEVELOPER_ID_P12_BASE64:
+        required: true
+      DEVELOPER_ID_P12_PASSWORD:
+        required: true
+      APPLE_DEVELOPMENT_TEAM:
+        required: true
+      APP_STORE_CONNECT_KEY_P8_BASE64:
+        required: true
+      APP_STORE_CONNECT_KEY_ID:
+        required: true
+      APP_STORE_CONNECT_ISSUER_ID:
+        required: true
+      SPARKLE_PRIVATE_KEY_BASE64:
+        required: false
+
+jobs:
+  release:
+    name: Sign, Notarize & Publish (${{ inputs.app-name }})
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: write
+    timeout-minutes: 60
+    steps:
+      - name: Check out app repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out macos-release-kit
+        uses: actions/checkout@v4
+        with:
+          repository: dbuskariol/macos-release-kit
+          ref: ${{ inputs.kit-ref }}
+          path: .macos-release-kit
+          persist-credentials: false
+
+      - name: Install XcodeGen (if project.yml exists)
+        if: hashFiles('project.yml') != ''
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Import Developer ID certificate into ephemeral keychain
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/mrk-signing.keychain-db"
+          CERTIFICATE="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          echo "MRK_SIGNING_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "MRK_SIGNING_CERTIFICATE=$CERTIFICATE" >> "$GITHUB_ENV"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 -D > "$CERTIFICATE"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$CERTIFICATE" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          SIGNING_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk -F\" '/Developer ID Application/{print $2; exit}')"
+          test -n "$SIGNING_IDENTITY"
+          echo "MRK_CODESIGN_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Materialize notarization and Sparkle keys
+        env:
+          NOTARY_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_P8_BASE64 }}
+          SPARKLE_KEY_BASE64: ${{ secrets.SPARKLE_PRIVATE_KEY_BASE64 }}
+        run: |
+          printf '%s' "$NOTARY_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/AuthKey_${{ secrets.APP_STORE_CONNECT_KEY_ID }}.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey_${{ secrets.APP_STORE_CONNECT_KEY_ID }}.p8"
+          if [[ -n "$SPARKLE_KEY_BASE64" ]]; then
+            printf '%s' "$SPARKLE_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/mrk-sparkle-key"
+            chmod 600 "$RUNNER_TEMP/mrk-sparkle-key"
+            echo "MRK_SPARKLE_PRIVATE_KEY_FILE=$RUNNER_TEMP/mrk-sparkle-key" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build universal signed Release app
+        env:
+          MRK_APP_NAME: ${{ inputs.app-name }}
+          MRK_SCHEME: ${{ inputs.scheme }}
+          MRK_BUNDLE_ID: ${{ inputs.bundle-id }}
+          MRK_XCODEPROJ: ${{ inputs.xcodeproj }}
+          MRK_ARCHITECTURES: ${{ inputs.architectures }}
+          MRK_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          MRK_DERIVED_DATA: ${{ runner.temp }}/DerivedData/Release
+        run: .macos-release-kit/scripts/build-release.sh
+
+      - name: Notarize, staple, package DMG & Sparkle appcast
+        env:
+          MRK_APP_NAME: ${{ inputs.app-name }}
+          MRK_BUNDLE_ID: ${{ inputs.bundle-id }}
+          MRK_GITHUB_REPOSITORY: ${{ github.repository }}
+          MRK_ARCHITECTURES: ${{ inputs.architectures }}
+          MRK_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          MRK_NOTARY_KEY_PATH: ${{ runner.temp }}/AuthKey_${{ secrets.APP_STORE_CONNECT_KEY_ID }}.p8
+          MRK_NOTARY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          MRK_NOTARY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          MRK_ENABLE_SPARKLE: ${{ inputs.enable-sparkle && '1' || '0' }}
+          MRK_RELEASE_NOTES_FILE: ${{ inputs.release-notes-file }}
+          MRK_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          MRK_DERIVED_DATA: ${{ runner.temp }}/DerivedData/Release
+        run: .macos-release-kit/scripts/notarize-and-package.sh
+
+      - name: Upload release evidence and dSYMs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.app-name }}-${{ github.ref_name }}-release-evidence
+          if-no-files-found: error
+          retention-days: 90
+          path: |
+            dist/notarization/*.json
+            dist/symbols/*.zip
+            dist/updates/release.json
+            dist/updates/SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_NAME: ${{ inputs.app-name }}
+          NOTES_FILE: ${{ inputs.release-notes-file }}
+          IS_DRAFT: ${{ inputs.draft }}
+        run: |
+          ASSETS=(dist/updates/*.dmg dist/updates/*.zip dist/updates/release.json dist/updates/SHA256SUMS)
+          [[ -f dist/updates/appcast.xml ]] && ASSETS+=(dist/updates/appcast.xml)
+          for md in dist/updates/*.md; do
+            [[ -f "$md" ]] && ASSETS+=("$md")
+          done
+
+          FLAGS=(--title "$APP_NAME ${GITHUB_REF_NAME#v}" --verify-tag)
+          if [[ -n "$NOTES_FILE" && -f "$NOTES_FILE" ]]; then
+            FLAGS+=(--notes-file "$NOTES_FILE")
+          else
+            FLAGS+=(--generate-notes)
+          fi
+          if [[ "$IS_DRAFT" == "true" ]]; then
+            FLAGS+=(--draft)
+          else
+            FLAGS+=(--latest)
+          fi
+
+          gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" "${FLAGS[@]}"
+
+      - name: Clean up signing credentials
+        if: always()
+        run: |
+          if [[ -n "${MRK_SIGNING_KEYCHAIN:-}" ]]; then
+            security delete-keychain "$MRK_SIGNING_KEYCHAIN" || true
+          fi
+          rm -f \
+            "${MRK_SIGNING_CERTIFICATE:-}" \
+            "$RUNNER_TEMP"/AuthKey_*.p8 \
+            "$RUNNER_TEMP/mrk-sparkle-key"

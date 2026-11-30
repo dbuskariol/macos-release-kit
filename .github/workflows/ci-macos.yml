@@ -1,0 +1,106 @@
+name: Reusable macOS CI
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Display / bundle name of the app (e.g. Reccy)
+        required: true
+        type: string
+      scheme:
+        description: Xcode scheme name
+        required: true
+        type: string
+      bundle-id:
+        description: Expected CFBundleIdentifier
+        required: true
+        type: string
+      xcodeproj:
+        description: Optional path to .xcodeproj (auto-detected if omitted)
+        required: false
+        type: string
+        default: ""
+      architectures:
+        description: Space-separated architectures for universal Release build
+        required: false
+        type: string
+        default: "arm64 x86_64"
+      runner:
+        description: GitHub Actions macOS runner label
+        required: false
+        type: string
+        default: "macos-26"
+      run-swift-test:
+        description: Also run `swift test` if Package.swift is present
+        required: false
+        type: boolean
+        default: false
+      kit-ref:
+        description: Ref of dbuskariol/macos-release-kit to check out
+        required: false
+        type: string
+        default: "main"
+
+jobs:
+  verify:
+    name: Test & Build (${{ inputs.app-name }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out app repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out macos-release-kit
+        uses: actions/checkout@v4
+        with:
+          repository: dbuskariol/macos-release-kit
+          ref: ${{ inputs.kit-ref }}
+          path: .macos-release-kit
+          persist-credentials: false
+
+      - name: Check git diff whitespace
+        run: git diff --check
+
+      - name: Install XcodeGen (if project.yml exists)
+        if: hashFiles('project.yml') != ''
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen generate --spec project.yml
+
+      - name: Run Xcode test suite
+        env:
+          MRK_SCHEME: ${{ inputs.scheme }}
+          MRK_XCODEPROJ: ${{ inputs.xcodeproj }}
+        run: |
+          XCODEPROJ="${MRK_XCODEPROJ}"
+          if [[ -z "$XCODEPROJ" ]]; then
+            XCODEPROJ="$(find . -maxdepth 1 -name '*.xcodeproj' -print -quit)"
+          fi
+          xcodebuild \
+            -project "$XCODEPROJ" \
+            -scheme "$MRK_SCHEME" \
+            -configuration Debug \
+            -destination "platform=macOS,arch=$(uname -m)" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/Test" \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Run SwiftPM tests
+        if: ${{ inputs.run-swift-test }}
+        run: swift test
+
+      - name: Build unsigned universal Release app
+        env:
+          MRK_APP_NAME: ${{ inputs.app-name }}
+          MRK_SCHEME: ${{ inputs.scheme }}
+          MRK_BUNDLE_ID: ${{ inputs.bundle-id }}
+          MRK_XCODEPROJ: ${{ inputs.xcodeproj }}
+          MRK_ARCHITECTURES: ${{ inputs.architectures }}
+          MRK_DERIVED_DATA: ${{ runner.temp }}/DerivedData/Release
+          MRK_UNSIGNED: "1"
+        run: .macos-release-kit/scripts/build-release.sh

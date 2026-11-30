@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds a universal Release .app bundle using Xcode / XcodeGen and exports
+# dSYMs into dist/symbols/.
+#
+# Required env:
+#   MRK_APP_NAME       Display / bundle name (e.g. Reccy)
+#   MRK_SCHEME         Xcode scheme name
+#   MRK_BUNDLE_ID      Expected CFBundleIdentifier
+#
+# Optional env:
+#   MRK_PROJECT_DIR    Repo root (default: $PWD)
+#   MRK_XCODEPROJ      Path to .xcodeproj relative to MRK_PROJECT_DIR (auto-detected)
+#   MRK_ARCHITECTURES  Space-separated archs (default: "arm64 x86_64")
+#   MRK_DEVELOPMENT_TEAM
+#   MRK_CODESIGN_IDENTITY
+#   MRK_DERIVED_DATA   Build output path (default: $RUNNER_TEMP/DerivedData or ~/Library/Developer/Xcode/DerivedData/$MRK_APP_NAME)
+#   MRK_UNSIGNED       Set to 1 for CI verification without Developer ID signing
+
+KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$KIT_DIR/scripts/lib/release-lib.sh"
+
+PROJECT_DIR="${MRK_PROJECT_DIR:-$PWD}"
+APP_NAME="${MRK_APP_NAME:?MRK_APP_NAME is required}"
+SCHEME="${MRK_SCHEME:?MRK_SCHEME is required}"
+BUNDLE_ID="${MRK_BUNDLE_ID:?MRK_BUNDLE_ID is required}"
+ARCHITECTURES="${MRK_ARCHITECTURES:-arm64 x86_64}"
+UNSIGNED="${MRK_UNSIGNED:-0}"
+DERIVED_DATA="${MRK_DERIVED_DATA:-${RUNNER_TEMP:-$HOME/Library/Developer/Xcode/DerivedData}/mrk-$APP_NAME}"
+DIST_DIR="$PROJECT_DIR/dist"
+ARCHIVE_PATH="$DERIVED_DATA/$APP_NAME.xcarchive"
+
+cd "$PROJECT_DIR"
+
+if [[ -f "$PROJECT_DIR/project.yml" ]]; then
+  mrk_require_tool xcodegen
+  mrk_note "Generating Xcode project from project.yml"
+  xcodegen generate --spec "$PROJECT_DIR/project.yml"
+fi
+
+XCODEPROJ="${MRK_XCODEPROJ:-}"
+if [[ -z "$XCODEPROJ" ]]; then
+  XCODEPROJ="$(/usr/bin/find "$PROJECT_DIR" -maxdepth 1 -name '*.xcodeproj' -print -quit)"
+fi
+[[ -n "$XCODEPROJ" && -d "$XCODEPROJ" ]] || mrk_fail "no .xcodeproj found in $PROJECT_DIR"
+
+/bin/rm -rf "$DIST_DIR" "$ARCHIVE_PATH"
+/bin/mkdir -p "$DIST_DIR/symbols" "$DERIVED_DATA"
+
+BUILD_ARGS=(
+  -project "$XCODEPROJ"
+  -scheme "$SCHEME"
+  -configuration Release
+  -derivedDataPath "$DERIVED_DATA"
+  -archivePath "$ARCHIVE_PATH"
+  "ARCHS=$ARCHITECTURES"
+  ONLY_ACTIVE_ARCH=NO
+)
+
+if [[ "$UNSIGNED" == "1" ]]; then
+  mrk_note "Building unsigned Release universal app ($APP_NAME)"
+  BUILD_ARGS+=(
+    CODE_SIGNING_ALLOWED=NO
+    CODE_SIGNING_REQUIRED=NO
+    CODE_SIGN_IDENTITY=""
+  )
+else
+  SIGNING_IDENTITY="${MRK_CODESIGN_IDENTITY:-$(mrk_find_developer_id_identity)}"
+  [[ -n "$SIGNING_IDENTITY" ]] || mrk_fail "no Developer ID Application signing identity available"
+  mrk_note "Archiving signed Release universal app ($APP_NAME)"
+  BUILD_ARGS+=(
+    CODE_SIGN_STYLE=Manual
+    "CODE_SIGN_IDENTITY=$SIGNING_IDENTITY"
+    ENABLE_HARDENED_RUNTIME=YES
+    "OTHER_CODE_SIGN_FLAGS=--timestamp"
+  )
+  if [[ -n "${MRK_DEVELOPMENT_TEAM:-}" ]]; then
+    BUILD_ARGS+=("DEVELOPMENT_TEAM=$MRK_DEVELOPMENT_TEAM")
+  fi
+fi
+
+/usr/bin/xcodebuild "${BUILD_ARGS[@]}" archive
+
+BUILT_APP="$ARCHIVE_PATH/Products/Applications/$APP_NAME.app"
+[[ -d "$BUILT_APP" ]] || mrk_fail "archived app not found at $BUILT_APP"
+
+/usr/bin/ditto "$BUILT_APP" "$DIST_DIR/$APP_NAME.app"
+
+if [[ -d "$ARCHIVE_PATH/dSYMs" ]]; then
+  SHORT_VERSION="$(mrk_plist_value CFBundleShortVersionString "$DIST_DIR/$APP_NAME.app/Contents/Info.plist")"
+  BUILD_VERSION="$(mrk_plist_value CFBundleVersion "$DIST_DIR/$APP_NAME.app/Contents/Info.plist")"
+  /usr/bin/ditto -c -k --keepParent "$ARCHIVE_PATH/dSYMs" \
+    "$DIST_DIR/symbols/$APP_NAME-$SHORT_VERSION-$BUILD_VERSION-dSYMs.zip"
+fi
+
+if [[ "$UNSIGNED" != "1" ]]; then
+  mrk_assert_release_app "$DIST_DIR/$APP_NAME.app" "$BUNDLE_ID" "${MRK_DEVELOPMENT_TEAM:-}" "$ARCHITECTURES"
+fi
+
+mrk_note "Built $DIST_DIR/$APP_NAME.app"
