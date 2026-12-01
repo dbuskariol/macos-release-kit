@@ -85,7 +85,35 @@ fi
 BUILT_APP="$ARCHIVE_PATH/Products/Applications/$APP_NAME.app"
 [[ -d "$BUILT_APP" ]] || mrk_fail "archived app not found at $BUILT_APP"
 
-/usr/bin/ditto "$BUILT_APP" "$DIST_DIR/$APP_NAME.app"
+if [[ "$UNSIGNED" == "1" ]]; then
+  /usr/bin/ditto "$BUILT_APP" "$DIST_DIR/$APP_NAME.app"
+else
+  # Exporting is a required distribution step: Xcode re-signs every nested
+  # framework and Sparkle helper in the correct inside-out order with the
+  # Developer ID identity, Hardened Runtime, and secure timestamp.
+  EXPORT_PATH="$DERIVED_DATA/Export"
+  EXPORT_OPTIONS_PLIST="$DERIVED_DATA/ExportOptions.plist"
+  EXPORT_TEAM="${MRK_DEVELOPMENT_TEAM:-$(/usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}' <<<"$(mrk_codesign_details "$BUILT_APP")")}"
+  [[ -n "$EXPORT_TEAM" && "$EXPORT_TEAM" != "not set" ]] || mrk_fail "unable to determine Team ID for Developer ID export"
+
+  /bin/rm -rf "$EXPORT_PATH" "$EXPORT_OPTIONS_PLIST"
+  /usr/bin/plutil -create xml1 "$EXPORT_OPTIONS_PLIST"
+  /usr/bin/plutil -insert method -string developer-id "$EXPORT_OPTIONS_PLIST"
+  /usr/bin/plutil -insert signingStyle -string manual "$EXPORT_OPTIONS_PLIST"
+  /usr/bin/plutil -insert teamID -string "$EXPORT_TEAM" "$EXPORT_OPTIONS_PLIST"
+  /usr/bin/plutil -insert signingCertificate -string "$SIGNING_IDENTITY" "$EXPORT_OPTIONS_PLIST"
+
+  mrk_note "Exporting Developer ID signed app ($APP_NAME)"
+  /usr/bin/xcodebuild \
+    -exportArchive \
+    -archivePath "$ARCHIVE_PATH" \
+    -exportPath "$EXPORT_PATH" \
+    -exportOptionsPlist "$EXPORT_OPTIONS_PLIST"
+
+  EXPORTED_APP="$EXPORT_PATH/$APP_NAME.app"
+  [[ -d "$EXPORTED_APP" ]] || mrk_fail "Developer ID export did not produce $EXPORTED_APP"
+  /usr/bin/ditto "$EXPORTED_APP" "$DIST_DIR/$APP_NAME.app"
+fi
 
 if [[ -d "$ARCHIVE_PATH/dSYMs" ]]; then
   SHORT_VERSION="$(mrk_plist_value CFBundleShortVersionString "$DIST_DIR/$APP_NAME.app/Contents/Info.plist")"

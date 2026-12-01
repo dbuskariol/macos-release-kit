@@ -146,8 +146,14 @@ mrk_submit_notarization() {
       --issuer "$issuer_id" > "$log_json" 2>/dev/null || true
   fi
 
-  [[ "$status" == "Accepted" ]] \
-    || mrk_fail "notarization rejected ($status) for $artifact — see $log_json"
+  if [[ "$status" != "Accepted" ]]; then
+    if [[ -f "$log_json" ]]; then
+      printf '--- Apple notarization log ---\n' >&2
+      /bin/cat "$log_json" >&2
+      printf '\n------------------------------\n' >&2
+    fi
+    mrk_fail "notarization rejected ($status) for $artifact — see $log_json"
+  fi
 }
 
 mrk_resolve_sparkle_tool() {
