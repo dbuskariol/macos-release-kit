@@ -80,6 +80,8 @@ on:
         required: true
       SPARKLE_PRIVATE_KEY_BASE64:
         required: false
+      PROVISIONING_PROFILE_BASE64:
+        required: false
 
 jobs:
   release:
@@ -132,10 +134,11 @@ jobs:
           test -n "$SIGNING_IDENTITY"
           echo "MRK_CODESIGN_IDENTITY=$SIGNING_IDENTITY" >> "$GITHUB_ENV"
 
-      - name: Materialize notarization and Sparkle keys
+      - name: Materialize notarization, Sparkle, and provisioning profile files
         env:
           NOTARY_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_P8_BASE64 }}
           SPARKLE_KEY_BASE64: ${{ secrets.SPARKLE_PRIVATE_KEY_BASE64 }}
+          PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
         run: |
           printf '%s' "$NOTARY_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/AuthKey_${{ secrets.APP_STORE_CONNECT_KEY_ID }}.p8"
           chmod 600 "$RUNNER_TEMP/AuthKey_${{ secrets.APP_STORE_CONNECT_KEY_ID }}.p8"
@@ -143,6 +146,15 @@ jobs:
             printf '%s' "$SPARKLE_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/mrk-sparkle-key"
             chmod 600 "$RUNNER_TEMP/mrk-sparkle-key"
             echo "MRK_SPARKLE_PRIVATE_KEY_FILE=$RUNNER_TEMP/mrk-sparkle-key" >> "$GITHUB_ENV"
+          fi
+          if [[ -n "$PROFILE_BASE64" ]]; then
+            PROFILE_TMP="$RUNNER_TEMP/mrk.provisionprofile"
+            printf '%s' "$PROFILE_BASE64" | base64 -D > "$PROFILE_TMP"
+            PROFILE_UUID="$(security cms -D -i "$PROFILE_TMP" | plutil -extract UUID raw -o - -)"
+            mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"
+            cp "$PROFILE_TMP" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$PROFILE_UUID.provisionprofile"
+            cp "$PROFILE_TMP" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.provisionprofile"
+            rm -f "$PROFILE_TMP"
           fi
 
       - name: Run pre-build command
