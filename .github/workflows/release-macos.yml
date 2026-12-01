@@ -40,6 +40,16 @@ on:
         required: false
         type: boolean
         default: false
+      allow-provisioning-updates:
+        description: Allow xcodebuild to fetch provisioning profiles (e.g. FSKit) via App Store Connect API key
+        required: false
+        type: boolean
+        default: false
+      pre-build-command:
+        description: Optional shell command to run before archiving (e.g. bootstrap tools or icons)
+        required: false
+        type: string
+        default: ""
       runner:
         description: GitHub Actions macOS runner label
         required: false
@@ -135,6 +145,10 @@ jobs:
             echo "MRK_SPARKLE_PRIVATE_KEY_FILE=$RUNNER_TEMP/mrk-sparkle-key" >> "$GITHUB_ENV"
           fi
 
+      - name: Run pre-build command
+        if: ${{ inputs.pre-build-command != '' }}
+        run: ${{ inputs.pre-build-command }}
+
       - name: Build universal signed Release app
         env:
           MRK_APP_NAME: ${{ inputs.app-name }}
@@ -143,6 +157,10 @@ jobs:
           MRK_XCODEPROJ: ${{ inputs.xcodeproj }}
           MRK_ARCHITECTURES: ${{ inputs.architectures }}
           MRK_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          MRK_ALLOW_PROVISIONING_UPDATES: ${{ inputs.allow-provisioning-updates && '1' || '0' }}
+          MRK_NOTARY_KEY_PATH: ${{ runner.temp }}/AuthKey_${{ secrets.APP_STORE_CONNECT_KEY_ID }}.p8
+          MRK_NOTARY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          MRK_NOTARY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           MRK_DERIVED_DATA: ${{ runner.temp }}/DerivedData/Release
         run: .macos-release-kit/scripts/build-release.sh
 

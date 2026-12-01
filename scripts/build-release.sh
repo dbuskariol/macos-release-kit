@@ -69,12 +69,28 @@ else
   SIGNING_IDENTITY="${MRK_CODESIGN_IDENTITY:-$(mrk_find_developer_id_identity)}"
   [[ -n "$SIGNING_IDENTITY" ]] || mrk_fail "no Developer ID Application signing identity available"
   mrk_note "Archiving signed Release universal app ($APP_NAME)"
-  BUILD_ARGS+=(
-    CODE_SIGN_STYLE=Manual
-    "CODE_SIGN_IDENTITY=$SIGNING_IDENTITY"
-    ENABLE_HARDENED_RUNTIME=YES
-    "OTHER_CODE_SIGN_FLAGS=--timestamp"
-  )
+  if [[ "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
+    BUILD_ARGS+=(
+      -allowProvisioningUpdates
+      CODE_SIGN_STYLE=Automatic
+      ENABLE_HARDENED_RUNTIME=YES
+      "OTHER_CODE_SIGN_FLAGS=--timestamp"
+    )
+    if [[ -n "${MRK_NOTARY_KEY_PATH:-}" && -f "${MRK_NOTARY_KEY_PATH:-}" ]]; then
+      BUILD_ARGS+=(
+        -authenticationKeyPath "$MRK_NOTARY_KEY_PATH"
+        -authenticationKeyID "${MRK_NOTARY_KEY_ID:?MRK_NOTARY_KEY_ID required for provisioning updates}"
+        -authenticationKeyIssuerID "${MRK_NOTARY_ISSUER_ID:?MRK_NOTARY_ISSUER_ID required for provisioning updates}"
+      )
+    fi
+  else
+    BUILD_ARGS+=(
+      CODE_SIGN_STYLE=Manual
+      "CODE_SIGN_IDENTITY=$SIGNING_IDENTITY"
+      ENABLE_HARDENED_RUNTIME=YES
+      "OTHER_CODE_SIGN_FLAGS=--timestamp"
+    )
+  fi
   if [[ -n "${MRK_DEVELOPMENT_TEAM:-}" ]]; then
     BUILD_ARGS+=("DEVELOPMENT_TEAM=$MRK_DEVELOPMENT_TEAM")
   fi
@@ -99,16 +115,33 @@ else
   /bin/rm -rf "$EXPORT_PATH" "$EXPORT_OPTIONS_PLIST"
   /usr/bin/plutil -create xml1 "$EXPORT_OPTIONS_PLIST"
   /usr/bin/plutil -insert method -string developer-id "$EXPORT_OPTIONS_PLIST"
-  /usr/bin/plutil -insert signingStyle -string manual "$EXPORT_OPTIONS_PLIST"
+  if [[ "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
+    /usr/bin/plutil -insert signingStyle -string automatic "$EXPORT_OPTIONS_PLIST"
+  else
+    /usr/bin/plutil -insert signingStyle -string manual "$EXPORT_OPTIONS_PLIST"
+  fi
   /usr/bin/plutil -insert teamID -string "$EXPORT_TEAM" "$EXPORT_OPTIONS_PLIST"
   /usr/bin/plutil -insert signingCertificate -string "$SIGNING_IDENTITY" "$EXPORT_OPTIONS_PLIST"
 
-  mrk_note "Exporting Developer ID signed app ($APP_NAME)"
-  /usr/bin/xcodebuild \
-    -exportArchive \
-    -archivePath "$ARCHIVE_PATH" \
-    -exportPath "$EXPORT_PATH" \
+  EXPORT_ARGS=(
+    -exportArchive
+    -archivePath "$ARCHIVE_PATH"
+    -exportPath "$EXPORT_PATH"
     -exportOptionsPlist "$EXPORT_OPTIONS_PLIST"
+  )
+  if [[ "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
+    EXPORT_ARGS+=(-allowProvisioningUpdates)
+    if [[ -n "${MRK_NOTARY_KEY_PATH:-}" && -f "${MRK_NOTARY_KEY_PATH:-}" ]]; then
+      EXPORT_ARGS+=(
+        -authenticationKeyPath "$MRK_NOTARY_KEY_PATH"
+        -authenticationKeyID "$MRK_NOTARY_KEY_ID"
+        -authenticationKeyIssuerID "$MRK_NOTARY_ISSUER_ID"
+      )
+    fi
+  fi
+
+  mrk_note "Exporting Developer ID signed app ($APP_NAME)"
+  /usr/bin/xcodebuild "${EXPORT_ARGS[@]}"
 
   EXPORTED_APP="$EXPORT_PATH/$APP_NAME.app"
   [[ -d "$EXPORTED_APP" ]] || mrk_fail "Developer ID export did not produce $EXPORTED_APP"
