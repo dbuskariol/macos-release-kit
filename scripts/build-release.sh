@@ -115,7 +115,11 @@ else
   /bin/rm -rf "$EXPORT_PATH" "$EXPORT_OPTIONS_PLIST"
   /usr/bin/plutil -create xml1 "$EXPORT_OPTIONS_PLIST"
   /usr/bin/plutil -insert method -string developer-id "$EXPORT_OPTIONS_PLIST"
-  if [[ "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
+  if [[ -n "${MRK_PROVISIONING_PROFILE_NAME:-}" && -n "${MRK_PROVISIONING_PROFILE_BUNDLE_ID:-}" ]]; then
+    /usr/bin/plutil -insert signingStyle -string manual "$EXPORT_OPTIONS_PLIST"
+    /usr/bin/plutil -insert provisioningProfiles -dictionary "$EXPORT_OPTIONS_PLIST"
+    /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:${MRK_PROVISIONING_PROFILE_BUNDLE_ID} string ${MRK_PROVISIONING_PROFILE_NAME}" "$EXPORT_OPTIONS_PLIST"
+  elif [[ "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
     /usr/bin/plutil -insert signingStyle -string automatic "$EXPORT_OPTIONS_PLIST"
   else
     /usr/bin/plutil -insert signingStyle -string manual "$EXPORT_OPTIONS_PLIST"
@@ -129,7 +133,7 @@ else
     -exportPath "$EXPORT_PATH"
     -exportOptionsPlist "$EXPORT_OPTIONS_PLIST"
   )
-  if [[ "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
+  if [[ -z "${MRK_PROVISIONING_PROFILE_NAME:-}" && "${MRK_ALLOW_PROVISIONING_UPDATES:-0}" == "1" ]]; then
     EXPORT_ARGS+=(-allowProvisioningUpdates)
     if [[ -n "${MRK_NOTARY_KEY_PATH:-}" && -f "${MRK_NOTARY_KEY_PATH:-}" ]]; then
       EXPORT_ARGS+=(

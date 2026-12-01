@@ -150,11 +150,17 @@ jobs:
           if [[ -n "$PROFILE_BASE64" ]]; then
             PROFILE_TMP="$RUNNER_TEMP/mrk.provisionprofile"
             printf '%s' "$PROFILE_BASE64" | base64 -D > "$PROFILE_TMP"
-            PROFILE_UUID="$(security cms -D -i "$PROFILE_TMP" | plutil -extract UUID raw -o - -)"
+            PROFILE_XML="$RUNNER_TEMP/mrk.profile.plist"
+            security cms -D -i "$PROFILE_TMP" > "$PROFILE_XML"
+            PROFILE_UUID="$(plutil -extract UUID raw -o - "$PROFILE_XML")"
+            PROFILE_NAME="$(plutil -extract Name raw -o - "$PROFILE_XML")"
+            PROFILE_BUNDLE_ID="$(python3 -c 'import plistlib, sys; d=plistlib.load(open(sys.argv[1],"rb")); aid=d.get("Entitlements",{}).get("com.apple.application-identifier",""); print(aid.split(".",1)[1] if "." in aid else aid)' "$PROFILE_XML")"
             mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"
             cp "$PROFILE_TMP" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$PROFILE_UUID.provisionprofile"
             cp "$PROFILE_TMP" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.provisionprofile"
-            rm -f "$PROFILE_TMP"
+            echo "MRK_PROVISIONING_PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+            echo "MRK_PROVISIONING_PROFILE_BUNDLE_ID=$PROFILE_BUNDLE_ID" >> "$GITHUB_ENV"
+            rm -f "$PROFILE_TMP" "$PROFILE_XML"
           fi
 
       - name: Run pre-build command
